@@ -37,6 +37,12 @@
 #     （4）模型并没有把 actions 喂进分类器去算 loss。actions 
 #     （5）主要只是为了让 transition 结构完整，能插入 ReplayBuffer。
 #     我把 env.action_space.sample() 改成全零动作，对当前 reward classifier 训练基本没影响（因为新代码也没有真正训练动作）
+
+
+##  目前脚本会把classifier_data/ 目录下所有pkl打包一起进入训练，所以目前只支持一组任务+相同状态拍照
+
+
+
 import os
 import sys
 

@@ -1,0 +1,58 @@
+1,HIL-SERL-Project同级文件夹(git clone后需要增加的同级文件夹)：
+
+（1）rlpd_checkpoints：
+
+
+（2）conda_envs:
+先：
+  mkdir -p /home/hddData/User/lixiang/hilserl_workspace/conda_envs（创建存放本次项目的conda存放的位置）
+然后：
+  conda create -p /home/hddData/User/lixiang/hilserl_workspace/conda_envs/hilserl_learner python=3.10 -y
+（把本次项目的conda创建在conda_envs下）
+之后：
+  conda activate /home/hddData/User/lixiang/hilserl_workspace/conda_envs/hilserl_learner 
+
+
+
+2,目前支持单阶段奖励分类器（##无多阶段的奖励分类##）
+
+
+
+
+3,classifier_data目录下的pkl文件一起进入训练，所以保证pkl文件记录的状态：
+             ###########
+              是相同阶段的
+             ###########
+
+4,具体任务的config（和wrapper统计目录的config）：
+  （1）#############config的总默认设置
+    DefaultTrainingConfig是写死的参数，必须在这个config中修改
+
+
+  （2）#############config的其他默认配置
+    def get_environment(
+        self,
+        fake_env: bool = False,
+        save_video: bool = False,   
+        classifier: bool = False,   
+        use_vr: bool = True,
+    ):
+
+
+  （3）########是可调用的配置，如果其他脚本调用这个配置：
+    例如env = env_config.get_environment(
+        fake_env=False,
+        save_video=False,
+        classifier=False,
+    )
+                
+                ###################
+    则可以在其他脚本修改，如果没有调用，只能在config中修改
+        建议在其他脚本调用，这样config保持默认配置，其他脚本调用后按需要修改自己的配置
+                ######################
+
+
+5,总config（和mappings统计目录的config）：
+         #########################
+       总算法和接口等默认配置，不涉及具体任务 
+         #########################
