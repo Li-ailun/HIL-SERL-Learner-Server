@@ -60,8 +60,12 @@
   # 启动 Actor 端。负责真机交互和数据采集。
 
 # 3,--ip=...
-  # Actor 连接 Learner 的地址；单机就写 localhost。
+  # Actor 连接 Learner 的地址；单机就写 localhost，但一般都笔记本通讯actor，服务器训练learner，所以很少单击，除非服务器或者实验机上负责actor+learner。
+  # Learner 的这个参数基本没用，不设置也可以，随便设置也可以
 
+  # Actor 的这个参数非常重要，Actor必须找到Learner，ip必须是服务器真实可访问的ip或域名
+           #--ip=service.qich.top  （域名）
+           #--ip=192.168.4.220  （服务器对外默认域名）(通过ip route get 1.1.1.1查询)
 # 4,--demo_path=  ./demo_data \
   # Learner 启动时加载初始 demo 数据，灌进 demo_buffer。
 
@@ -473,11 +477,31 @@ def learner(rng, agent, replay_buffer, demo_buffer, wandb_logger, config):
         if wandb_logger is not None:
             wandb_logger.log(payload, step=step)
         return {}
+    import threading
+    import traceback
 
     server = TrainerServer(make_trainer_config(), request_callback=stats_callback)
     server.register_data_store("actor_env", replay_buffer)
     server.register_data_store("actor_env_intvn", demo_buffer)
-    server.start(threaded=True)
+
+    def _run_server():
+        try:
+            print_green(f"starting req_rep_server on port {make_trainer_config().port_number}")
+            server.req_rep_server.run()
+        except Exception as e:
+            print_yellow(f"REQ/REP server crashed: {e!r}")
+            traceback.print_exc()
+            raise
+
+    server.thread = threading.Thread(target=_run_server, daemon=True)
+    server.thread.start()
+
+    time.sleep(1)
+    print_green(f"server thread alive: {server.thread.is_alive()}")
+
+    # 关键：先发布一次初始网络，避免 Actor 一直等服务
+    server.publish_network(agent.state.params)
+    print_green("sent initial network to actor")
 
     pbar = tqdm.tqdm(
         total=config.training_starts,
@@ -491,9 +515,6 @@ def learner(rng, agent, replay_buffer, demo_buffer, wandb_logger, config):
         time.sleep(1)
     pbar.update(len(replay_buffer) - pbar.n)
     pbar.close()
-
-    server.publish_network(agent.state.params)
-    print_green("sent initial network to actor")
 
     replay_iterator = replay_buffer.get_iterator(
         sample_args={
