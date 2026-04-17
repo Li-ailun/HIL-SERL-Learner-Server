@@ -9,7 +9,6 @@
 # 其他细小特定任务定制的功能写到examples/galaxea_task/usb_pick_insertion/wrapper.py这种wrapper.py下面对
 # 然后wrappers.py(底层通用库)+wrapper.py(特定任务层)的功能加到一起就是完整的vr介入功能
 
-
 import time
 from typing import List
 
@@ -396,8 +395,9 @@ class VRInterventionWrapper(gym.ActionWrapper):
         self.action_indices = action_indices
         self.gripper_enabled = gripper_enabled
 
-        # 14 维动作缓存
-        self.latest_vr_action = np.zeros(14, dtype=np.float32)
+        # 14/7 维动作缓存
+        # 动作缓存长度跟底层 env 当前 action_space 对齐
+        self.latest_vr_action = np.zeros(self.env.action_space.shape[0], dtype=np.float32)
 
         # 复用底层 bridge 的 node
         try:
@@ -451,6 +451,30 @@ class VRInterventionWrapper(gym.ActionWrapper):
         future.add_done_callback(self._on_switch_done)
 
         self.last_service_target = use_vr_mode
+
+    def _pack_action_for_env(self, full_action_14: np.ndarray) -> np.ndarray:
+        """
+        把 VR 原始双臂 14 维动作，打包成当前底层 env 真正需要的动作维度。
+        dual  -> 保持 14 维
+        single-left  -> 取前 7 维
+        single-right -> 取后 7 维
+        """
+        full_action_14 = np.asarray(full_action_14, dtype=np.float32).reshape(-1)
+
+        if full_action_14.shape[0] != 14:
+            raise ValueError(f"VR 原始动作必须是 14 维，当前收到 {full_action_14.shape}")
+
+        base_env = self.env.unwrapped
+        arm_mode = getattr(base_env, "arm_mode", "dual")
+        arm_side = getattr(base_env, "arm_side", "right")
+
+        if arm_mode == "dual":
+            return full_action_14
+
+        if arm_side == "left":
+           return full_action_14[:7]
+
+        return full_action_14[7:14]
 
     def _vr_cb(self, msg):
         """
@@ -512,14 +536,14 @@ class VRInterventionWrapper(gym.ActionWrapper):
             raw_vr_action = np.concatenate([
                 left_pos, left_euler, left_grip,
                 right_pos, right_euler, right_grip
-            ])
+            ]).astype(np.float32)
 
             if self.action_indices is not None:
                 filtered_action = np.zeros_like(raw_vr_action)
                 filtered_action[self.action_indices] = raw_vr_action[self.action_indices]
-                self.latest_vr_action = filtered_action
-            else:
-                self.latest_vr_action = raw_vr_action
+                raw_vr_action = filtered_action
+
+            self.latest_vr_action = self._pack_action_for_env(raw_vr_action)
 
     def action(self, action: np.ndarray):
         """
@@ -548,7 +572,6 @@ class VRInterventionWrapper(gym.ActionWrapper):
         info["right2"] = False
 
         return obs, rew, done, truncated, info
-
 
 # import time
 # from gymnasium import Env, spaces

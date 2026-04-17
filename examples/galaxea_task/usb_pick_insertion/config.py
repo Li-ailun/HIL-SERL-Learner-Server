@@ -108,7 +108,7 @@ class GalaxeaUSBEnvConfig:
     # 1. 任务物理参数
     # ==============================
     RESET_L = np.array([0.2, -0.25, -0.3, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
-    RESET_R = np.array([0.2, 0.25, -0.3, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+    RESET_R = np.array([0.2, -0.25, -0.3, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
 
     RANDOM_RESET = True
     RANDOM_XY_RANGE = 0.01
@@ -118,7 +118,7 @@ class GalaxeaUSBEnvConfig:
     # ==============================
     HZ = 15
     DISPLAY_IMAGES = True
-    MAX_EPISODE_LENGTH = 10000
+    MAX_EPISODE_LENGTH = 500
 
     # ==============================
     # 3. 图像 / 显示配置
