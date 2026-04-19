@@ -159,6 +159,15 @@
 #actor判定成功后，靠开始传输数据，会网络报错，learner等六七分钟才开始接收到在线数据，等待吧
 #首步 6 分钟级别虽然偏慢，但仍可能是首次编译开销。
 
+
+#当前版本环境下，官方直接保存/发布 sharded state 这件事不再稳。
+#现在这个环境里，日志已经明确说明：
+
+# PositionalSharding 已 deprecated
+# 并且在转换时没有实现某些 path
+# 最终导致你 learner 在 2000 附近卡住/像断开
+
+
 import os
 import sys
 import glob
@@ -302,6 +311,72 @@ def print_green(x):
 
 def print_yellow(x):
     print("\033[93m {}\033[00m".format(x))
+
+def _block_until_ready_tree(tree):
+    """
+    递归等待 pytree 里的设备数组 ready。
+    避免在 publish/save 时隐式触发大规模异步同步。
+    """
+    def _block(x):
+        if hasattr(x, "block_until_ready"):
+            x.block_until_ready()
+        return x
+
+    return jax.tree_util.tree_map(_block, tree)
+
+
+def _to_host_pytree(tree):
+    """
+    把 pytree 中的 jax/sharded 数组安全转成 host numpy。
+    这是修复 PositionalSharding 转换 warning / 卡死的关键。
+    """
+    def _convert(x):
+        if isinstance(x, (jax.Array, jnp.ndarray)):
+            return np.asarray(jax.device_get(x))
+        return x
+
+    return jax.tree_util.tree_map(_convert, tree)
+
+
+def _to_loggable_pytree(tree):
+    """
+    给 wandb / 普通日志用：
+    标量转 python scalar，非标量转 numpy。
+    """
+    def _convert(x):
+        if isinstance(x, (jax.Array, jnp.ndarray)):
+            x = np.asarray(jax.device_get(x))
+            if x.shape == ():
+                return x.item()
+            return x
+        return x
+
+    return jax.tree_util.tree_map(_convert, tree)
+
+
+def _publish_network_to_actor(server, params):
+    """
+    先把分片 params 拉回 host，再发给 actor。
+    避免 server.publish_network 里触发 PositionalSharding 转换问题。
+    """
+    params = _block_until_ready_tree(params)
+    params = _to_host_pytree(params)
+    server.publish_network(params)
+
+
+def _save_checkpoint_host(checkpoint_path, state, step, keep=100):
+    """
+    保存前先把分片 state 拉回 host numpy，再写 checkpoint。
+    这是修复 2000 step 左右卡住/断开的关键。
+    """
+    state = _block_until_ready_tree(state)
+    state = _to_host_pytree(state)
+    checkpoints.save_checkpoint(
+        os.path.abspath(checkpoint_path),
+        state,
+        step=step,
+        keep=keep,
+    )
 
 
 # ==============================================================
@@ -456,6 +531,7 @@ def actor(agent, data_store, intvn_data_store, env, sampling_rng, config):
 
     def update_params(params):
         nonlocal agent
+        params = jax.tree_util.tree_map(jnp.array, params)
         agent = agent.replace(state=agent.state.replace(params=params))
 
     client.recv_network_callback(update_params)
@@ -630,7 +706,7 @@ def learner(rng, agent, replay_buffer, demo_buffer, wandb_logger, config):
     # 【关键修复】
     # 先发初始网络，避免 actor 一启动就因为拿不到参数而等待或崩溃。
     # ---------------------------------------------------------
-    server.publish_network(agent.state.params)
+    _publish_network_to_actor(server, agent.state.params)
     print_green("sent initial network to actor")
 
     pbar = tqdm.tqdm(
@@ -649,7 +725,7 @@ def learner(rng, agent, replay_buffer, demo_buffer, wandb_logger, config):
     # 补发一次当前网络：
     # 早发一次用于避免 actor 启动时拿不到参数，
     # 这里再发一次用于和官方“buffer 填满后发网络”的时机对齐。
-    server.publish_network(agent.state.params)
+    _publish_network_to_actor(server, agent.state.params)
     print_green("resent initial network to actor after replay buffer warmup")
 
     replay_iterator = replay_buffer.get_iterator(
@@ -699,21 +775,20 @@ def learner(rng, agent, replay_buffer, demo_buffer, wandb_logger, config):
             )
 
         if step > 0 and step % config.steps_per_update == 0:
-            agent = jax.block_until_ready(agent)
-            server.publish_network(agent.state.params)
+           _publish_network_to_actor(server, agent.state.params)
 
         if step % config.log_period == 0 and wandb_logger:
-            wandb_logger.log(update_info, step=step)
+            wandb_logger.log(_to_loggable_pytree(update_info), step=step)
             wandb_logger.log({"timer": timer.get_average_times()}, step=step)
 
         if step > 0 and config.checkpoint_period and step % config.checkpoint_period == 0:
-            os.makedirs(FLAGS.checkpoint_path, exist_ok=True)
-            checkpoints.save_checkpoint(
-                os.path.abspath(FLAGS.checkpoint_path),
+           os.makedirs(FLAGS.checkpoint_path, exist_ok=True)
+           _save_checkpoint_host(
+                FLAGS.checkpoint_path,
                 agent.state,
                 step=step,
                 keep=100,
-            )
+           )
 
 
 # ==============================================================
@@ -813,8 +888,18 @@ def main(_):
         ckpt = checkpoints.restore_checkpoint(
             os.path.abspath(FLAGS.checkpoint_path),
             agent.state,
-        )
+        )  
+
+        if FLAGS.learner:
+            ckpt = jax.device_put(
+                jax.tree_util.tree_map(jnp.array, ckpt),
+                sharding.replicate(),
+    )
+        else:
+            ckpt = jax.tree_util.tree_map(jnp.array, ckpt)
+
         agent = agent.replace(state=ckpt)
+
         latest_ckpt = checkpoints.latest_checkpoint(os.path.abspath(FLAGS.checkpoint_path))
         if latest_ckpt:
             ckpt_number = os.path.basename(latest_ckpt)[11:]
